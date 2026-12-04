@@ -99,7 +99,7 @@ jobs:
           target_arch: ${{ matrix.arch }}
 
       - name: Host - Bootstrap docker container
-        uses: userdocs/actions/qbt_docker@317ca798b060a19b993fc5020c4206fff9769312 # main
+        uses: userdocs/actions/qbt_docker@004811b607a5e726b8fff7df49c97c5f17943866 # main
         with:
           os_id: ghcr.io/userdocs/musl-cross-make
           os_version_id: ${{ matrix.musl-cross-make }}
