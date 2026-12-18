@@ -221,12 +221,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runs_on: ["macos-14", "macos-15", "macos-15-intel"]
+        runs_on: ["macos-latest", "macos-26-intel", "macos-15", "macos-15-intel"]
         include:
-          - runs_on: "macos-14"
-            binary_filename: arm64-osx-14
+          - runs_on: "macos-latest"
+            binary_filename: arm64-osx-latest
             brew_cellar: "/opt/homebrew/Cellar"
             brew_install: "brew install autoconf automake libtool"
+          - runs_on: "macos-26-intel"
+            binary_filename: amd64-osx-26
+            brew_cellar: "/usr/local/Cellar"
+            brew_install: "brew install automake"
           - runs_on: "macos-15"
             binary_filename: arm64-osx-15
             brew_cellar: "/opt/homebrew/Cellar"
