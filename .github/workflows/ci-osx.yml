@@ -41,14 +41,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install packages
-        run: |
-          brew update || brew update-reset
-          ${brew_install}
-
       - name: Install dependencies & configure OpenSSL
         run: |
-          brew update
+          brew update || brew update-reset
           brew install autoconf automake libtool openssl@3
           brew upgrade openssl@3 || true
 
