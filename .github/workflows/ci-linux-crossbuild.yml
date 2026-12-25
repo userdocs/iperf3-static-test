@@ -94,12 +94,12 @@ jobs:
           persist-credentials: false
 
       - name: Host - Bootstrap qemu
-        uses: userdocs/actions/qemu@9ab7ec099a3384c1316b0742dec3ab811daaf6cc # v1.0.10
+        uses: userdocs/actions/qemu@4a5580ae0b6dc87366ce27c476953f0694fef031 # v1.0.11
         with:
           target_arch: ${{ matrix.arch }}
 
       - name: Host - Bootstrap docker container
-        uses: userdocs/actions/qbt_docker@39e0ead70ae66363eca70332ebf0c09efc99f554 # main
+        uses: userdocs/actions/qbt_docker@7086d83a6bf2234582730cb97f2077654e1faed2 # main
         with:
           os_id: ghcr.io/userdocs/musl-cross-make
           os_version_id: ${{ matrix.musl-cross-make }}
