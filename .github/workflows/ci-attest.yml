@@ -1,0 +1,51 @@
+name: ci - attest binaries
+
+# Signing runs on its own, away from the jobs that execute upstream build code.
+# Only this workflow gets the id-token permission for the binaries.
+
+on:
+  workflow_call:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  attest:
+    name: attest binaries
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 10
+    permissions:
+      id-token: write # sign the attestation with the workflow identity
+      attestations: write # store the attestation
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v8.0.2
+        with:
+          path: artifacts
+          pattern: iperf3-*
+
+      - name: List the files to attest
+        run: |
+          # The exe and dll inside each Windows zip are attested as well, so they can be verified after extraction.
+          while IFS= read -r archive; do
+            unzip -q "${archive}" -d "${archive%.zip}"
+          done < <(find artifacts -type f -name 'iperf3-*.zip')
+
+          find artifacts -type f \( -name 'iperf3-*' -o -name 'iperf3.exe' -o -name 'cygwin1.dll' \) -print0 | sort -z | while IFS= read -r -d '' file; do
+            printf '%s  %s\n' "$(sha256sum "${file}" | cut -d ' ' -f 1)" "$(basename "${file}")"
+          done | sort -u > subjects.sha256
+
+          if [[ ! -s subjects.sha256 ]]; then
+            printf '%s\n' "::error::No binaries were found to attest"
+            exit 1
+          fi
+
+          { printf '%s\n' "## sha256" '```text'; cat subjects.sha256; printf '%s\n' '```'; } | tee -a "${GITHUB_STEP_SUMMARY}"
+
+      - name: Generate artifact attestation
+        uses: actions/attest@v4.2.2
+        with:
+          subject-checksums: subjects.sha256

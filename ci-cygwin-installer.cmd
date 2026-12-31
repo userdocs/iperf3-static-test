@@ -127,7 +127,12 @@ if "%CYGWIN_PACKET_MANAGER%" == "yes" (
 echo Downloading some files, it can take a minute or two
 echo.
 
-call :download "https://cygwin.org/%CYGWIN_SETUP_EXE%" "%INSTALL_TEMP%\%CYGWIN_SETUP_EXE%"
+:: Use an already downloaded and verified setup exe when CYGWIN_SETUP_PATH is set
+if defined CYGWIN_SETUP_PATH (
+  copy /y "%CYGWIN_SETUP_PATH%" "%INSTALL_TEMP%\%CYGWIN_SETUP_EXE%" || goto :fail
+) else (
+  call :download "https://cygwin.com/%CYGWIN_SETUP_EXE%" "%INSTALL_TEMP%\%CYGWIN_SETUP_EXE%"
+)
 
 if "%INSTALL_LFTP4WIN_CORE%" == "yes" (
   call :download "https://github.com/userdocs/LFTP4WIN-CORE/archive/master.zip" "%INSTALL_TEMP%\lftp4win_core.zip"

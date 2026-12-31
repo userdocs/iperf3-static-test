@@ -3,5 +3,37 @@
 {
   "extends": [
     "github>userdocs/renovate:default.json"
+  ],
+  // actions.lock pins the commits, so the workflows use release tags instead of digests.
+  "packageRules": [
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "pinDigests": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Digest pinned build images in the linux matrices",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/ci-linux-(crossbuild|emulation)\\.yml$/"
+      ],
+      "matchStrings": [
+        "image: (?<depName>[a-z0-9./-]+):(?<currentValue>[a-z0-9._-]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Lint tools with a pinned version and sha256",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/ci-checks\\.yml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+\\w+_version: (?<currentValue>\\S+)\\s+\\w+_sha256: (?<currentDigest>[a-f0-9]{64})"
+      ]
+    }
   ]
 }

@@ -26,8 +26,8 @@ repo="$(cat /etc/apk/repositories | sed -rn 's|https://dl-cdn.alpinelinux.org/al
 openssl_libs_static="$(apk info openssl-libs-static | head -1 | awk '{ print $1 }')"
 openssl_dev="$(apk info openssl-dev | head -1 | awk '{ print $1 }')"
 
-curl -sLO "https://dl-cdn.alpinelinux.org/alpine/${repo}/main/${arch}/${openssl_dev}.apk"
-curl -sLO "https://dl-cdn.alpinelinux.org/alpine/${repo}/main/${arch}/${openssl_libs_static}.apk"
+curl -fsSLO "https://dl-cdn.alpinelinux.org/alpine/${repo}/main/${arch}/${openssl_dev}.apk"
+curl -fsSLO "https://dl-cdn.alpinelinux.org/alpine/${repo}/main/${arch}/${openssl_libs_static}.apk"
 tar -xzf "${openssl_dev}.apk" --strip-components=1 -C /home/gh/local
 tar -xzf "${openssl_libs_static}.apk" --strip-components=1 -C /home/gh/local
 
@@ -36,5 +36,5 @@ git clone --no-tags --single-branch --branch "${github_branch}" --shallow-submod
 cd /home/gh/iperf3 || exit
 
 ./configure --with-openssl="/home/gh/local" --disable-shared --enable-static-bin --prefix="/home/gh/local"
-make -j$(nproc)
+make -j"$(nproc)"
 make install

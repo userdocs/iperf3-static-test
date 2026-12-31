@@ -1,0 +1,10 @@
+# actionlint 1.7.12 does not know these yet. Remove each entry once a release supports it.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04-arm
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      # $/ is the recommended way to call a workflow in the same repository
+      # https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows
+      - 'reusable workflow call "\$/\.github/workflows/[a-z-]+\.yml" at "uses" is not following the format'

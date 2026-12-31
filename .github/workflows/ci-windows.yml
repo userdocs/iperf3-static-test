@@ -3,114 +3,123 @@ name: ci - windows binary build
 on:
   workflow_call:
     outputs:
-      release_tags:
-        value: ${{ jobs.build.outputs.release_tags }}
+      release_tag:
+        description: "The iperf3 version that was built"
+        value: ${{ jobs.build.outputs.release_tag }}
     inputs:
       source_repo:
+        description: "The git repo to build"
         type: string
         required: true
       source_branch:
+        description: "The branch or tag to build"
         type: string
         required: true
       artifacts_only:
-        type: string
+        description: "Upload the whole install folder instead of the release zip"
+        type: boolean
         required: true
-    secrets:
-      VT_API_KEY:
-        required: false
 
-env:
-  GH_TOKEN: "${{ github.TOKEN }}"
+permissions: {}
+
+defaults:
+  run:
+    shell: pwsh
 
 jobs:
   build:
+    name: iperf3-amd64-win${{ matrix.suffix }}.zip
     runs-on: windows-latest
-    environment: production
+    timeout-minutes: 60
+    permissions:
+      contents: read # check out this repository
     outputs:
-      release_tags: ${{ steps.release_tags.outputs.release_tag }}
+      release_tag: ${{ steps.release_tag.outputs.release_tag }}
     strategy:
       fail-fast: false
       matrix:
-        name: [iperf3]
-        build: [basic, openssl]
-        arch: [amd64]
         include:
-          - build: "basic"
-            filename: ""
+          - suffix: ""
             openssl: "no"
-          - build: "openssl"
-            filename: "-openssl"
+          - suffix: "-openssl"
             openssl: "yes"
-
-    name: ${{ matrix.name }}-${{ matrix.arch }}-win${{ matrix.filename }}.zip
-
     env:
-      cygwin_path: "cygwin"
-      source_branch: ${{ inputs.source_branch }}
+      cygwin_path: cygwin
       source_repo: ${{ inputs.source_repo }}
-
+      source_branch: ${{ inputs.source_branch }}
+      # Not named with_openssl: iperf3's configure script would read that as its --with-openssl value.
+      build_openssl: ${{ matrix.openssl }}
+      artifact_name: iperf3-amd64-win${{ matrix.suffix }}
     steps:
-      - run: git config --global core.autocrlf input
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf input
 
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install ci-cygwin-installer.cmd
+      - name: Download and verify the Cygwin installer
+        shell: bash
+        env:
+          # The primary key fingerprint of Cygwin <cygwin@cygwin.com>
+          cygwin_key: 56405CF6FCC81574682A5D561A698DE9E2E56300
+        run: |
+          mkdir -p cygwin-setup gnupg
+          chmod 700 gnupg
+
+          for file in setup-x86_64.exe setup-x86_64.exe.sig key/pubring.asc; do
+            curl -fsSL --retry 5 --retry-all-errors "https://cygwin.com/${file}" -o "cygwin-setup/${file##*/}"
+          done
+
+          gpg --homedir gnupg --batch --import cygwin-setup/pubring.asc
+          status="$(gpg --homedir gnupg --batch --status-fd 1 --verify cygwin-setup/setup-x86_64.exe.sig cygwin-setup/setup-x86_64.exe)"
+          printf '%s\n' "${status}"
+
+          if ! grep -qE "^\[GNUPG:\] VALIDSIG .*${cygwin_key}\s*$" <<< "${status}"; then
+            printf '%s\n' "::error::The Cygwin installer is not signed by the expected key"
+            exit 1
+          fi
+
+      - name: Install Cygwin
+        env:
+          CYGWIN_SETUP_PATH: ${{ github.workspace }}\cygwin-setup\setup-x86_64.exe
         run: .\ci-cygwin-installer.cmd
 
       - name: Build openssl statically linked
-        if: matrix.build == 'openssl'
-        run: .\cygwin\bin\bash.exe -l ci-windows-cygwin-build.sh "${{ matrix.openssl }}" "$env:cygwin_path" "$env:source_repo" "$env:source_branch" "only_openssl"
+        if: matrix.openssl == 'yes'
+        run: .\cygwin\bin\bash.exe -l ci-windows-cygwin-build.sh "$env:build_openssl" "$env:cygwin_path" "$env:source_repo" "$env:source_branch" "only_openssl"
 
       - name: Build iperf3 statically linked
-        run: .\cygwin\bin\bash.exe -l ci-windows-cygwin-build.sh "${{ matrix.openssl }}" "$env:cygwin_path" "$env:source_repo" "$env:source_branch" "only_iperf3"
+        run: .\cygwin\bin\bash.exe -l ci-windows-cygwin-build.sh "$env:build_openssl" "$env:cygwin_path" "$env:source_repo" "$env:source_branch" "only_iperf3"
 
-      # - name: VirusTotal Scan
-      #   id: virustotal
-      #   uses: crazy-max/ghaction-virustotal@936d8c5c00afe97d3d9a1af26d017cfdf26800a2 # v5.0.0
-      #   with:
-      #     vt_api_key: ${{ secrets.VT_API_KEY }}
-      #     files: |
-      #       ${{ matrix.name }}/bin/iperf3.exe
-      #       ${{ matrix.name }}/bin/cygwin1.dll
+      - name: Test iperf3 build
+        run: .\iperf3\bin\iperf3.exe --version
 
-      - name: sha256sum
+      - name: Read the iperf3 version
+        id: release_tag
         run: |
-          printf '%s' https://www.virustotal.com/gui/file/$(sha256sum ${{ matrix.name }}/bin/iperf3.exe | awk '{print $1}') > ${{ matrix.name }}-${{ matrix.arch }}-win${{ matrix.filename }}.url
-          cat ${{ matrix.name }}-${{ matrix.arch }}-win${{ matrix.filename }}.url
+          $release_tag = "$(Get-Content -Path iperf3_version)".Trim()
+          if (-not $release_tag) { throw "no version found in configure.ac" }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "release_tag=$release_tag"
 
       - name: Archive build
-        run: Compress-Archive -Path "${{ matrix.name }}/bin/*" -DestinationPath "${{ matrix.name }}-${{ matrix.arch }}-win${{ matrix.filename }}.zip"
+        run: |
+          Compress-Archive -Path "iperf3/bin/*" -DestinationPath "$env:artifact_name.zip"
+          Get-FileHash "$env:artifact_name.zip", "iperf3/bin/iperf3.exe", "iperf3/bin/cygwin1.dll" -Algorithm SHA256 | Format-List
 
-      - name: Generate artifact attestation
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      - name: Upload release artifact
+        if: ${{ !inputs.artifacts_only }}
+        uses: actions/upload-artifact@v7.0.2
         with:
-          subject-path: |
-            ${{ matrix.name }}-${{ matrix.arch }}-win${{ matrix.filename }}.zip
-            ${{ matrix.name }}/bin/iperf3.exe
-            ${{ matrix.name }}/bin/cygwin1.dll
+          name: iperf3-amd64-win${{ matrix.suffix }}
+          path: iperf3-amd64-win${{ matrix.suffix }}.zip
+          if-no-files-found: error
 
-      - name: Create tag env
-        run: Add-Content -Path $env:GITHUB_ENV -Value "release_tag=$(Get-Content -Path iperf3_version)"
-
-      - name: Set tag env to output
-        id: release_tags
-        run: Add-Content -Path $env:GITHUB_OUTPUT -Value "release_tag=$env:release_tag"
-
-      - name: "Release - Create artifacts"
-        if: inputs.artifacts_only == 'false'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload dev artifact
+        if: ${{ inputs.artifacts_only }}
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: "${{ matrix.name }}-amd64-win${{ matrix.filename }}"
-          path: |
-            ${{ matrix.name }}-${{ matrix.arch }}-win${{ matrix.filename }}.zip
-            ${{ matrix.name }}-${{ matrix.arch }}-win${{ matrix.filename }}.url
-
-      - name: "Dev - Create artifacts"
-        if: inputs.artifacts_only == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: "${{ matrix.name }}-amd64-win${{ matrix.filename }}"
-          path: "${{ matrix.name }}"
+          name: iperf3-amd64-win${{ matrix.suffix }}
+          path: iperf3
+          if-no-files-found: error

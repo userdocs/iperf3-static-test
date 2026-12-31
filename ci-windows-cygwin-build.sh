@@ -50,13 +50,13 @@ fetch_cygwin_openssl_src() {
 		return 1
 	fi
 
-	local src_rel
-	src_rel="$(xz -dc "${tmp_dir}/setup.xz" | awk '
+	local src_rel src_sha512
+	read -r src_rel src_sha512 < <(xz -dc "${tmp_dir}/setup.xz" | awk '
 		$0 == "@ openssl" { in_pkg = 1; next }
 		in_pkg && (/^\[/ || /^@ /) { exit }
-		in_pkg && /^source: / { print $2; exit }
-	')"
-	if [[ -z "$src_rel" ]]; then
+		in_pkg && /^source: / { print $2, $4; exit }
+	') || true
+	if [[ -z "$src_rel" || -z "$src_sha512" ]]; then
 		echo "Failed to find openssl source package in ${mirror}/x86_64/setup.xz" >&2
 		rm -rf "$tmp_dir"
 		return 1
@@ -65,6 +65,12 @@ fetch_cygwin_openssl_src() {
 	local src_archive="${tmp_dir}/${src_rel##*/}"
 	echo "==> Downloading ${mirror}/${src_rel}..."
 	if ! curl -fsSL "${mirror}/${src_rel}" -o "$src_archive"; then
+		rm -rf "$tmp_dir"
+		return 1
+	fi
+
+	if ! sha512sum -c - <<< "${src_sha512}  ${src_archive}"; then
+		echo "Checksum mismatch for ${src_rel}" >&2
 		rm -rf "$tmp_dir"
 		return 1
 	fi

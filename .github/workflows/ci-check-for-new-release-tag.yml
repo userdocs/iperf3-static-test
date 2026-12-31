@@ -4,48 +4,50 @@ on:
   workflow_call:
     outputs:
       continue_build:
+        description: "Set to yes when upstream has a newer release tag"
         value: ${{ jobs.check_release.outputs.continue_build }}
       iperf3_tag:
+        description: "The newer upstream tag"
         value: ${{ jobs.check_release.outputs.iperf3_tag }}
 
-env:
-  GH_TOKEN: "${{ github.TOKEN }}"
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   check_release:
-    outputs:
-      continue_build: ${{ steps.continue_build_check.outputs.continue_build_choice }}
-      iperf3_tag: ${{ steps.continue_build_check.outputs.iperf3_tag }}
+    name: check release
     runs-on: ubuntu-26.04-arm
-
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      continue_build: ${{ steps.continue_build_check.outputs.continue_build }}
+      iperf3_tag: ${{ steps.continue_build_check.outputs.iperf3_tag }}
     steps:
-      # Checkout the code
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Get latest esnet/iperf tag
-        run: printf '%s\n' "upstream_iperf3_tag=$(git ls-remote -q -t --refs "https://github.com/esnet/iperf.git" | awk '{sub("refs/tags/", ""); if ($2 ~ /^[0-9]+(\.[0-9]+)*$/) print $2 }' | sort -rV | awk '!/^$/' | head -n 1)" >> $GITHUB_ENV
-
-      - name: Get latest ${{ github.repository }} tag
-        run: printf '%s\n' "local_iperf3_tag=$(git ls-remote -q -t --refs "https://github.com/${{ github.repository }}.git" | awk '{sub("refs/tags/", ""); if ($2 ~ /^[0-9]+(\.[0-9]+)*$/) print $2 }' | sort -rV | awk '!/^$/' | head -n 1)" >> $GITHUB_ENV
-
-      - name: Test values - latest upstream vs local tags
+      - name: Compare the latest upstream and local tags
         id: continue_build_check
         run: |
-          ver() {
-            local test_array
-            read -ra test_array < <(printf "%s" "${@//./ }")
-            printf "%d%03d%03d%03d" "${test_array[@]}"
+          latest_tag() {
+            git ls-remote -q -t --refs "${1}" | awk '{sub("refs/tags/", ""); if ($2 ~ /^[0-9]+(\.[0-9]+)*$/) print $2 }' | sort -V | tail -n 1
           }
 
-          local_iperf3_tag="${local_iperf3_tag}"
+          upstream_tag="$(latest_tag "https://github.com/esnet/iperf.git")"
+          local_tag="$(latest_tag "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git")"
 
-          if [[ "$(ver "${upstream_iperf3_tag}")" -gt "$(ver "${local_iperf3_tag//+/}")" ]]; then
-            printf "%-14s remote:%-10s local:%-10s %s\n" "$iray" "${upstream_iperf3_tag}" "${local_iperf3_tag//+/}" "< New version available - workflow will be triggered"
-            printf '%s\n' "continue_build_choice=yes" >> $GITHUB_OUTPUT
-            printf '%s\n' "iperf3_tag=${upstream_iperf3_tag}" >> $GITHUB_OUTPUT
-          else
-            printf "%-14s remote:%-10s local:%-10s\n" "$iray" "${upstream_iperf3_tag}" "${local_iperf3_tag//+/}"
+          if [[ -z "${upstream_tag}" ]]; then
+            printf '%s\n' "::error::No upstream release tag was found"
+            exit 1
           fi
+
+          newest_tag="$(printf '%s\n' "${upstream_tag}" "${local_tag}" | sort -V | tail -n 1)"
+
+          if [[ "${upstream_tag}" != "${local_tag}" && "${newest_tag}" == "${upstream_tag}" ]]; then
+            printf '%s\n' "continue_build=yes" "iperf3_tag=${upstream_tag}" >> "${GITHUB_OUTPUT}"
+            result="new version available, building"
+          else
+            result="up to date, nothing to build"
+          fi
+
+          printf '%s\n' "upstream: \`${upstream_tag}\` local: \`${local_tag:-none}\` - ${result}" | tee -a "${GITHUB_STEP_SUMMARY}"

@@ -1,70 +1,128 @@
 name: ci - checks
+
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  sh-checker:
+  lint:
+    name: lint
     runs-on: ubuntu-26.04-arm
+    timeout-minutes: 10
     permissions:
-      contents: read
+      contents: read # check out this repository
+    env:
+      # Renovate updates each version together with its sha256, see .github/renovate.json
+      # renovate: datasource=github-release-attachments depName=mvdan/sh
+      shfmt_version: v3.15.0
+      shfmt_sha256: 80d76b688845a088c186a33842ab92678de473535e8c4a52a8777d0c69bd435a
+      # renovate: datasource=github-release-attachments depName=koalaman/shellcheck
+      shellcheck_version: v0.12.0
+      shellcheck_sha256: ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491
+      # renovate: datasource=github-release-attachments depName=rhysd/actionlint
+      actionlint_version: v1.7.12
+      actionlint_sha256: 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+      # renovate: datasource=github-release-attachments depName=editorconfig-checker/editorconfig-checker
+      editorconfig_checker_version: v4.1.0
+      editorconfig_checker_sha256: ed84e86445d4880cc6098626b70c70e74348a9ce6831842fdc56f0cf16cd28e9
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - name: Run the sh-checker
-        uses: luizm/action-sh-checker@883217215b11c1fabbf00eb1a9a041f62d74c744 # v0.10.0
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          SHELLCHECK_OPTS: -e SC2034,SC1091 # It is possible to exclude some shellcheck warnings.
-          SHFMT_OPTS: -ci -sr -i 0 # It is possible to pass arguments to shftm
-        with:
-          sh_checker_comment: true
-          sh_checker_exclude: ""
+      - name: Install tools
+        run: |
+          mkdir -p "${RUNNER_TEMP}/tools"
+          cd "${RUNNER_TEMP}/tools"
 
-  zizmor-checker:
-    runs-on: ubuntu-26.04-arm
-    permissions:
-      security-events: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+          download() {
+            curl -fsSL --retry 5 --retry-all-errors "https://github.com/${1}" -o "${2}"
+            sha256sum -c - <<< "${3}  ${2}"
+          }
 
-      - name: Run zizmor 🌈
-        uses: zizmorcore/zizmor-action@1e39f8d373aa54ec2f761ee0c382a90848d21b38 # v0.10.0
+          download "mvdan/sh/releases/download/${shfmt_version}/shfmt_${shfmt_version}_linux_arm64" shfmt "${shfmt_sha256}"
+          download "koalaman/shellcheck/releases/download/${shellcheck_version}/shellcheck-${shellcheck_version}.linux.aarch64.tar.xz" shellcheck.tar.xz "${shellcheck_sha256}"
+          download "rhysd/actionlint/releases/download/${actionlint_version}/actionlint_${actionlint_version#v}_linux_arm64.tar.gz" actionlint.tar.gz "${actionlint_sha256}"
+          download "editorconfig-checker/editorconfig-checker/releases/download/${editorconfig_checker_version}/editorconfig-checker-linux-arm64.tar.gz" editorconfig-checker.tar.gz "${editorconfig_checker_sha256}"
 
-  editorconfig-checker:
-    runs-on: ubuntu-26.04-arm
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+          tar -xJf shellcheck.tar.xz --strip-components=1 "shellcheck-${shellcheck_version}/shellcheck"
+          tar -xzf actionlint.tar.gz actionlint
+          tar -xzf editorconfig-checker.tar.gz editorconfig-checker
+          chmod +x shfmt shellcheck actionlint editorconfig-checker
+          printf '%s\n' "${PWD}" >> "${GITHUB_PATH}"
+
+      - name: shellcheck
+        run: |
+          mapfile -t scripts < <(shfmt -f .)
+          printf '%s\n' "Checking:" "${scripts[@]:?no shell scripts found}"
+          shellcheck -e SC2034,SC1091 "${scripts[@]}"
+
+      - name: shfmt
+        if: ${{ !cancelled() }}
+        run: shfmt -ci -sr -i 0 -d .
+
+      - name: actionlint
+        if: ${{ !cancelled() }}
+        run: actionlint -color
 
       - name: editorconfig-checker
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          runner_arch: ${{ runner.arch }}
-        run: |
-          case "${runner_arch}" in
-            X86 | X64)
-              arch="amd64"
-              ;;
-            ARM | ARM64)
-              arch="arm64"
-              ;;
-          esac
+        if: ${{ !cancelled() }}
+        run: editorconfig-checker
 
-          curl -Lo- "https://github.com/editorconfig-checker/editorconfig-checker/releases/latest/download/editorconfig-checker-linux-${arch}.tar.gz" | tar xzf - --strip-components=1
-          ./ec-linux-${arch} --exclude '^(docs/.*|patches/.*)$' | sed 's/\x1b\[[0-9;]*m//g' | { printf '%b\n' '```bash' >> "$GITHUB_STEP_SUMMARY"; tee -a "$GITHUB_STEP_SUMMARY"; printf '%b\n' '```' >> "$GITHUB_STEP_SUMMARY"; }
-          exit_code=("${PIPESTATUS[0]}")
-          # exit "${exit_code}"
+  lockfile:
+    name: actions lockfile
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out this repository
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify actions.lock
+        uses: github/gh-actions-lock@verify/v0.5.1
+
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read # check out this repository
+      actions: read # let the SARIF upload read this workflow run
+      security-events: write # upload the results to code scanning
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # SARIF mode always exits 0, so this step only reports. Pull requests from forks can't upload results.
+      - name: Upload zizmor results to code scanning
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: zizmorcore/zizmor-action@v0.10.0
+        with:
+          persona: pedantic
+
+      # This step fails the job on any finding.
+      - name: Run zizmor 🌈
+        if: ${{ !cancelled() }}
+        uses: zizmorcore/zizmor-action@v0.10.0
+        with:
+          persona: pedantic
+          advanced-security: false
+          annotations: true

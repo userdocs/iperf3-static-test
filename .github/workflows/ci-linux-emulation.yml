@@ -3,129 +3,139 @@ name: ci - linux binary emulation build
 on:
   workflow_call:
     outputs:
-      release_tags:
-        value: ${{ jobs.build.outputs.release_tags }}
+      release_tag:
+        description: "The iperf3 version that was built"
+        value: ${{ jobs.build.outputs.release_tag }}
     inputs:
       source_repo:
+        description: "The git repo to build"
         type: string
         required: true
       source_branch:
+        description: "The branch or tag to build"
         type: string
         required: true
-    secrets:
-      VT_API_KEY:
-        required: false
 
-env:
-  GH_TOKEN: "${{ github.TOKEN }}"
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
+    name: iperf3 alpine:latest ${{ matrix.arch }}
     runs-on: ubuntu-26.04-arm
-    environment: production
+    timeout-minutes: 90
+    permissions:
+      contents: read # check out this repository
     outputs:
-      release_tags: ${{ steps.release_tags.outputs.release_tag }}
+      release_tag: ${{ steps.release_tag.outputs.release_tag }}
     strategy:
       fail-fast: false
       matrix:
-        name: [iperf3]
-        os_id: [alpine]
-        os_version_id: [latest]
-        arch: [amd64, arm32v6, arm32v7, arm64v8, i386, ppc64le, riscv64, s390x]
+        # qemu_arch: the qemu action only sets up 32-bit arm when it is called armhf or armv7.
+        # Images are pinned by digest. Renovate updates them, see .github/renovate.json
         include:
           - arch: amd64
+            qemu_arch: amd64
             platform: linux/amd64
+            image: amd64/alpine:latest@sha256:33a6a7342eb6cec5b8a482b4d54a9617c13f615972a5e0fa3bdedceab3463b44
           - arch: arm32v6
+            qemu_arch: armhf
             platform: linux/arm/v6
+            image: arm32v6/alpine:latest@sha256:ffff9c2fcae2133378ec6ae14f23931e9dcb430fb0206333253e4997657ec3b8
           - arch: arm32v7
+            qemu_arch: armv7
             platform: linux/arm/v7
+            image: arm32v7/alpine:latest@sha256:784aa7b01c615a4ce73a347b04b1e7504dff0b8b4af2c45f64a18a5ea109d0ab
           - arch: arm64v8
-            platform: linux/arm64
+            qemu_arch: arm64v8
+            platform: linux/arm64/v8
+            image: arm64v8/alpine:latest@sha256:f1670e819891e73e4d0894f4a3a89bbe30d2448c60ada4c328e91b04e5c8bf9c
           - arch: i386
-            platform: linux/i386
+            qemu_arch: i386
+            platform: linux/386
+            image: i386/alpine:latest@sha256:2563ae40d904dae1d7b880f7349a0c985b003d54b3bba15ecc53a2e3a9a7d0ca
           - arch: ppc64le
+            qemu_arch: ppc64le
             platform: linux/ppc64le
+            image: ppc64le/alpine:latest@sha256:300aa426673df1f65f3120bb87d2e2c2002a756a6c7d0e0ddc3549978b494244
           - arch: riscv64
+            qemu_arch: riscv64
             platform: linux/riscv64
+            image: riscv64/alpine:latest@sha256:529a99cb01faabe7be0500c208cd95be9a66aa90faa8f42af9e50ad88ca20d00
           - arch: s390x
+            qemu_arch: s390x
             platform: linux/s390x
-
-    name: ${{ matrix.name }} ${{ matrix.os_id }}:${{ matrix.os_version_id }} ${{ matrix.arch }}
-
+            image: s390x/alpine:latest@sha256:40bba5aa244879d7163a8e57a078cfb0cdcd2484890d3be0bf9e2c7555b77162
     env:
-      CDN: http://dl-cdn.alpinelinux.org/alpine/edge/main/
       source_repo: ${{ inputs.source_repo }}
       source_branch: ${{ inputs.source_branch }}
-      container_name: builder
-
+      release_name: ${{ matrix.arch }}
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Host - Bootstrap qemu
-        uses: userdocs/actions/qemu@4a5580ae0b6dc87366ce27c476953f0694fef031 # v1.0.11
+        uses: userdocs/actions/qemu@v1.0.11
         with:
-          target_arch: ${{ matrix.arch }}
+          target_arch: ${{ matrix.qemu_arch }}
+
+      # The docker action only accepts tags, so the pinned image is pulled first and given the tag it will build from.
+      - name: Host - Pull the pinned alpine image
+        env:
+          image: ${{ matrix.image }}
+          platform: ${{ matrix.platform }}
+        run: |
+          docker pull --platform "${platform}" "${image%%:*}@${image##*@}"
+          docker tag "${image%%:*}@${image##*@}" "${image%@*}"
 
       - name: Host - Bootstrap docker container
-        uses: userdocs/actions/qbt_docker@4a5580ae0b6dc87366ce27c476953f0694fef031 # v1.0.11
+        uses: userdocs/actions/qbt_docker@v1.0.11
         with:
-          os_id: ${{ matrix.arch }}/${{ matrix.os_id }}
-          os_version_id: ${{ matrix.os_version_id }}
+          os_id: ${{ matrix.arch }}/alpine
+          os_version_id: latest
           additional_apps: >
-            build-base pkgconf autoconf automake curl libtool git tar curl perl openssl-dev openssl-libs-static linux-headers
+            build-base pkgconf autoconf automake curl libtool git tar perl openssl-dev openssl-libs-static linux-headers
           custom_docker_commands: |
             -e CPPFLAGS=-I${wd}/local/include -I/usr/include/fortify -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
             -e LDFLAGS=-static --static -L${wd}/local/lib -Wl,-O1,--as-needed,--sort-common,-z,nodlopen,-z,noexecstack,-z,now,-z,relro,-z,--no-copy-dt-needed-entries,--build-id
 
-      - name: Git clone ${{ matrix.name }}
-        run: docker exec "${container_name}" git clone --no-tags --single-branch --branch "${source_branch}" --shallow-submodules --recurse-submodules -j"$(nproc)" --depth 1 "${source_repo}" "${wd}/${{ matrix.name }}"
+      - name: Clone iperf3
+        run: docker exec "${container_name}" git clone --no-tags --single-branch --branch "${source_branch}" --shallow-submodules --recurse-submodules -j"$(nproc)" --depth 1 "${source_repo}" "${wd}/iperf3"
 
-      - name: Configure ${{ matrix.name }}
-        run: docker exec -w "${wd}/${{ matrix.name }}" "${container_name}" ./configure --disable-shared --with-openssl=/usr --enable-static-bin --prefix=${wd}
+      - name: Configure iperf3
+        id: configure
+        run: docker exec -w "${wd}/iperf3" "${container_name}" ./configure --disable-shared --with-openssl=/usr --enable-static-bin --prefix="${wd}"
 
-      - name: Make Build ${{ matrix.name }}
-        run: docker exec -w "${wd}/${{ matrix.name }}" "${container_name}" make -j$(nproc)
+      - name: Show config.log
+        if: failure() && steps.configure.outcome == 'failure'
+        run: docker exec -w "${wd}/iperf3" "${container_name}" cat ./config.log
 
-      - name: Make Install Build ${{ matrix.name }}
-        run: docker exec -w "${wd}/${{ matrix.name }}" "${container_name}" make install
+      - name: Build iperf3
+        run: docker exec -w "${wd}/iperf3" "${container_name}" make -j"$(nproc)"
 
-      - name: Rename ${{ matrix.name }} to ${{ matrix.name }}-${{ matrix.arch }}
-        run: docker exec "${container_name}" mv -f "${wd}/bin/${{ matrix.name }}" "${wd}/${{ matrix.name }}-${{ matrix.arch }}"
+      - name: Install iperf3
+        run: docker exec -w "${wd}/iperf3" "${container_name}" make install
 
-      - name: Create path to binary env
-        run: printf '%s\n' "binary_path=${{ github.workspace }}/${{ matrix.name }}-${{ matrix.arch }}" >> $GITHUB_ENV
+      - name: Rename the binary
+        run: docker exec "${container_name}" mv -f "${wd}/bin/iperf3" "${wd}/iperf3-${release_name}"
 
-      # - name: VirusTotal Scan
-      #   id: virustotal
-      #   uses: crazy-max/ghaction-virustotal@936d8c5c00afe97d3d9a1af26d017cfdf26800a2 # v5.0.0
-      #   with:
-      #     vt_api_key: ${{ secrets.VT_API_KEY }}
-      #     files: ${{ env.binary_path }}
-
-      - name: sha256sum
+      - name: Read the iperf3 version
+        id: release_tag
         run: |
-          printf '%s' https://www.virustotal.com/gui/file/$(sha256sum ${binary_path} | awk '{print $1}') > "${{ matrix.name }}-${{ matrix.arch }}.url"
-          cat ${{ matrix.name }}-${{ matrix.arch }}.url
+          release_tag="$(sed -rn 's|(.*)\[(.*)],\[https://github.com/esnet/iperf],(.*)|\2|p' iperf3/configure.ac)"
+          printf '%s\n' "release_tag=${release_tag:?no version found in configure.ac}" >> "${GITHUB_OUTPUT}"
 
-      - name: Create tag env
-        run: printf '%s\n' "release_tag=$(sed -rn 's|(.*)\[(.*)],\[https://github.com/esnet/iperf],(.*)|\2|p' "${{ matrix.name }}/configure.ac")" >> $GITHUB_ENV
+      - name: Print sha256
+        run: sha256sum "iperf3-${release_name}" | tee -a "${GITHUB_STEP_SUMMARY}"
 
-      - name: Set tag env to output
-        id: release_tags
-        run: printf '%s\n' "release_tag=${release_tag}" >> $GITHUB_OUTPUT
-
-      - name: Generate artifact attestation
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7.0.2
         with:
-          subject-path: ${{ env.binary_path }}
-
-      - name: "Create artifact"
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.name }}-${{ matrix.arch }}
-          path: |
-            ${{ env.binary_path }}
-            ${{ matrix.name }}-${{ matrix.arch }}.url
+          name: iperf3-${{ matrix.arch }}
+          path: iperf3-${{ matrix.arch }}
+          if-no-files-found: error
