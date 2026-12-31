@@ -2,22 +2,33 @@ name: ci - linux docker build
 
 on:
   workflow_call:
+    inputs:
+      release_tag:
+        description: "The release to take the binaries from"
+        type: string
+        required: true
+
+permissions: {}
 
 env:
-  DOCKERHUB_REPO: ${{ github.repository }}
   GHCR_REPO: ghcr.io/${{ github.repository }}
-  SET_IMAGE_TAG: latest
-  GH_TOKEN: ${{ github.token }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
+    name: build (${{ matrix.arch }})
     runs-on: ubuntu-26.04-arm
-    outputs:
-      latest_tag: ${{ steps.gh_latest_tag.outputs.latest_tag }}
+    timeout-minutes: 30
+    permissions:
+      contents: read # check out this repository and read the release
+      packages: write # push the image to GHCR
+      attestations: read # verify the binary before it goes into the image
     strategy:
       fail-fast: false
       matrix:
-        arch: [amd64, arm32v6, arm32v7, arm64v8, i386, ppc64le, riscv64, s390x]
         include:
           - arch: amd64
             platform: linux/amd64
@@ -35,120 +46,130 @@ jobs:
             platform: linux/riscv64
           - arch: s390x
             platform: linux/s390x
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - name: Fetch latest GitHub tag
-        id: gh_latest_tag
+      - name: Verify the release binary
+        id: binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          arch: ${{ matrix.arch }}
+          release_tag: ${{ inputs.release_tag }}
         run: |
-          latest_tag="$(gh release list --json tagName -L 1 -q '.[0].tagName')"
-          printf '%s\n' "latest_tag=${latest_tag//+/-dev}" >> "$GITHUB_ENV"
-          printf '%s\n' "latest_tag=${latest_tag//+/-dev}" >> "$GITHUB_OUTPUT"
+          gh release download "${release_tag:?}" --repo "${GITHUB_REPOSITORY}" --pattern "iperf3-${arch}" --dir "${RUNNER_TEMP}"
+          gh attestation verify "${RUNNER_TEMP}/iperf3-${arch}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/ci-attest.yml"
 
-      - name: Prepare
-        run: |
-          platform=${{ matrix.platform }}
-          printf '%s\n' "matrix_platform_hypens=${platform//\//-}" >> $GITHUB_ENV
+          # The Dockerfile downloads the same file and checks it against this hash.
+          printf '%s\n' "sha256=$(sha256sum "${RUNNER_TEMP}/iperf3-${arch}" | cut -d ' ' -f 1)" >> "${GITHUB_OUTPUT}"
+          printf '%s\n' "release_path=download/${release_tag//+/%2B}" >> "${GITHUB_OUTPUT}"
 
       - name: Docker meta
         id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        uses: docker/metadata-action@v6.2.0
         with:
           images: ${{ env.GHCR_REPO }}
 
       - name: Login to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ github.token }}
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        uses: docker/setup-qemu-action@v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        uses: docker/setup-buildx-action@v4.4.1
         with:
           cache-binary: false
 
+      # Pushed by digest only. The merge job is the only one that writes tags.
       - name: Build and push by digest
         id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: docker/build-push-action@v7.4.0
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          provenance: false
-          push: true
-          tags: ${{ env.GHCR_REPO }}:${{ steps.meta.outputs.version }}
+          provenance: mode=max
+          sbom: true
+          outputs: type=image,name=${{ env.GHCR_REPO }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           no-cache: true
           build-args: |
             ARCH=${{ matrix.arch }}
             REPO=${{ github.repository }}
+            RELEASE_PATH=${{ steps.binary.outputs.release_path }}
+            SHA256=${{ steps.binary.outputs.sha256 }}
 
       - name: Export digest
         env:
           digest: ${{ steps.build.outputs.digest }}
         run: |
-          mkdir -p ${{ runner.temp }}/digests
-          digest="${digest}"
-          touch "${{ runner.temp }}/digests/${digest#sha256:}"
+          mkdir -p "${RUNNER_TEMP}/digests"
+          touch "${RUNNER_TEMP}/digests/${digest#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: digests-${{ env.matrix_platform_hypens }}
+          name: digests-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
+          retention-days: 1
 
   merge:
+    name: merge
     runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
     needs: build
-    env:
-      latest_tag: ${{ needs.build.outputs.latest_tag }}
+    permissions:
+      packages: write # push the manifest list and its attestation to GHCR
+      id-token: write # sign the image attestation with the workflow identity
+      attestations: write # store the image attestation
     steps:
       - name: Download digests
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
           path: ${{ runner.temp }}/digests
           pattern: digests-*
           merge-multiple: true
 
       - name: Login to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ github.token }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        uses: docker/setup-buildx-action@v4.4.1
         with:
           cache-binary: false
 
-      - name: Docker meta
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+      - name: Create and push the manifest list
+        id: manifest
+        env:
+          release_tag: ${{ inputs.release_tag }}
+        run: |
+          image_tag="${release_tag//+/-dev}"
+          images=()
+          for digest in "${RUNNER_TEMP}"/digests/*; do
+            images+=("${GHCR_REPO}@sha256:${digest##*/}")
+          done
+
+          docker buildx imagetools create -t "${GHCR_REPO}:latest" -t "${GHCR_REPO}:${image_tag}" "${images[@]}"
+          docker buildx imagetools inspect "${GHCR_REPO}:${image_tag}"
+          printf '%s\n' "digest=$(docker buildx imagetools inspect "${GHCR_REPO}:${image_tag}" --format '{{json .Manifest}}' | jq -er .digest)" >> "${GITHUB_OUTPUT}"
+
+      - name: Generate image attestation
+        uses: actions/attest@v4.2.2
         with:
-          images: ${{ env.GHCR_REPO }}
-
-      - name: Create manifest list and push latest
-        working-directory: ${{ runner.temp }}/digests
-        run: |
-          ghcr_digests=$(for digest in *; do printf '%s@sha256:%s ' "${GHCR_REPO}" "${digest}"; done)
-          docker buildx imagetools create -t ${GHCR_REPO}:latest ${ghcr_digests}
-
-      - name: Create manifest list and push (version)
-        working-directory: ${{ runner.temp }}/digests
-        run: |
-          ghcr_digests=$(for digest in *; do printf '%s@sha256:%s ' "${GHCR_REPO}" "${digest}"; done)
-          docker buildx imagetools create -t ${GHCR_REPO}:${latest_tag} ${ghcr_digests}
-
-      - name: Inspect image
-        run: |
-          docker buildx imagetools inspect ${GHCR_REPO}:latest
-          docker buildx imagetools inspect ${GHCR_REPO}:${latest_tag}
+          subject-name: ${{ env.GHCR_REPO }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false

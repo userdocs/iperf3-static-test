@@ -2,98 +2,79 @@ name: test iperf3 release binaries for windows and osx
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "The release to test, or empty for the latest"
+        required: false
+        default: ""
 
 permissions: {}
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  test-osx-amd64:
-    runs-on: macos-15-large
+  test:
+    name: ${{ matrix.asset }} on ${{ matrix.runs_on }}
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 10
     permissions:
-      contents: read
-
+      contents: read # download the release assets
+      attestations: read # verify the release assets
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - asset: iperf3-arm64-osx-26
+            runs_on: macos-26
+          - asset: iperf3-amd64-osx-26
+            runs_on: macos-26-intel
+          - asset: iperf3-arm64-osx-15
+            runs_on: macos-15
+          - asset: iperf3-amd64-osx-15
+            runs_on: macos-15-intel
+          - asset: iperf3-amd64-win.zip
+            runs_on: windows-latest
+          - asset: iperf3-amd64-win-openssl.zip
+            runs_on: windows-latest
+    env:
+      asset: ${{ matrix.asset }}
     steps:
-      - name: brew install
-        run: brew install coreutils
-
-      - name: test iperf3 version
+      - name: Download and verify the release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          release_tag: ${{ inputs.release_tag }}
         run: |
-          wget -O ~/iperf3 "https://github.com/${{ github.repository }}/releases/latest/download/iperf3-amd64-osx-13"
-          chmod +x ~/iperf3
+          gh release download ${release_tag:+"${release_tag}"} --repo "${GITHUB_REPOSITORY}" --pattern "${asset}"
+          gh attestation verify "${asset}" --repo "${GITHUB_REPOSITORY}"
 
-          printf '\n%b\n\n' "🟦"
-          file ~/iperf3
-
-          printf '\n%b\n\n' "🟦"
-          otool -L ~/iperf3
-
-          printf '\n%b\n\n' "🟦"
-          ~/iperf3 --version
-
-      - name: test iperf3 servers
+      - name: Unpack
         run: |
-          ~/$(wget -qO- https://db.iperf3serverlist.net/api/v1/db/public/shared-view/b111407c-43c4-48af-a828-301b698064a3/rows/export/csv | awk -F, 'NR>1 { print $1 }' | shuf -n1)
+          if [[ "${asset}" == *.zip ]]; then
+            unzip "${asset}"
+            printf '%s\n' "iperf3=./iperf3.exe" >> "${GITHUB_ENV}"
+          else
+            chmod +x "${asset}"
+            printf '%s\n' "iperf3=./${asset}" >> "${GITHUB_ENV}"
+          fi
 
-  test-osx-arm64:
-    runs-on: macos-26
-    permissions:
-      contents: read
-
-    steps:
-      - name: brew install
-        run: brew install coreutils
-
-      - name: test iperf3 version
+      - name: Test the version
         run: |
-          wget -O ~/iperf3 "https://github.com/${{ github.repository }}/releases/latest/download/iperf3-arm64-osx-14"
-          chmod +x ~/iperf3
+          file "${iperf3}"
+          "${iperf3}" --version
 
-          printf '\n%b\n\n' "🟦"
-          file ~/iperf3
+      - name: Show linked libraries
+        if: runner.os == 'macOS'
+        run: otool -L "${iperf3}"
 
-          printf '\n%b\n\n' "🟦"
-          otool -L ~/iperf3
-
-          printf '\n%b\n\n' "🟦"
-          ~/iperf3 --version
-
-      - name: test iperf3 servers
+      - name: Test a transfer over loopback
         run: |
-          ~/$(wget -qO- https://db.iperf3serverlist.net/api/v1/db/public/shared-view/b111407c-43c4-48af-a828-301b698064a3/rows/export/csv | awk -F, 'NR>1 { print $1 }' | shuf -n1)
-
-  test-windows:
-    runs-on: windows-latest
-    permissions:
-      contents: read
-    defaults:
-      run:
-        shell: bash
-
-    steps:
-      - name: test iperf3 version
-        run: |
-          curl -sL "https://github.com/${{ github.repository }}/releases/latest/download/iperf3-amd64-win.zip" -o iperf3.zip
-          unzip iperf3.zip
-          ls -la
-          chmod +x iperf3.exe
-          ./iperf3.exe --version
-
-      - name: test iperf3 servers
-        run: ./$(curl -sL https://db.iperf3serverlist.net/api/v1/db/public/shared-view/b111407c-43c4-48af-a828-301b698064a3/rows/export/csv | awk -F, 'NR>1 { print $1 }' | shuf -n1)
-
-  test-windows-openssl:
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-
-    steps:
-      - name: Download iperf3
-        run: |
-          curl -sL "https://github.com/${{ github.repository }}/releases/latest/download/iperf3-amd64-win-openssl.zip" -o iperf3.zip
-          unzip iperf3.zip
-          ls -la
-          chmod +x iperf3.exe
-          ./iperf3.exe --version
-
-      - name: test iperf3 servers
-        run: ./$(curl -sL https://db.iperf3serverlist.net/api/v1/db/public/shared-view/b111407c-43c4-48af-a828-301b698064a3/rows/export/csv | awk -F, 'NR>1 { print $1 }' | shuf -n1)
+          "${iperf3}" -s -1 -p 5201 &
+          sleep 3
+          "${iperf3}" -c 127.0.0.1 -p 5201 -t 3
+          wait

@@ -3,169 +3,177 @@ name: ci - linux binary cross build
 on:
   workflow_call:
     outputs:
-      release_tags:
-        value: ${{ jobs.build.outputs.release_tags }}
+      release_tag:
+        description: "The iperf3 version that was built"
+        value: ${{ jobs.build.outputs.release_tag }}
     inputs:
       source_repo:
+        description: "The git repo to build"
         type: string
         required: true
       source_branch:
+        description: "The branch or tag to build"
         type: string
         required: true
-    secrets:
-      VT_API_KEY:
-        required: false
 
-env:
-  GH_TOKEN: "${{ github.TOKEN }}"
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
+    name: iperf3 alpine:edge ${{ matrix.arch }}
     runs-on: ubuntu-26.04-arm
-    environment: production
+    timeout-minutes: 30
+    permissions:
+      contents: read # check out this repository
     outputs:
-      release_tags: ${{ steps.release_tags.outputs.release_tag }}
+      release_tag: ${{ steps.release_tag.outputs.release_tag }}
     strategy:
       fail-fast: false
       matrix:
-        name: [iperf3]
-        os_id: [alpine]
-        os_version_id: [edge]
-        arch: [aarch64, arm, armhf, armv7, x86, x86_64, mips, mipsel, mips64, mips64el, powerpc, ppc64le, s390x, riscv64, loongarch64]
+        # Images are pinned by digest. Renovate updates them, see .github/renovate.json
         include:
           - arch: aarch64
-            musl-cross-make: "aarch64-linux-musl"
+            target: aarch64-linux-musl
             release_name: arm64v8
+            image: ghcr.io/userdocs/musl-cross-make:aarch64-linux-musl@sha256:0525c0a1af02deb7e4809975db95de71d56eb09a61f794e1dc3bce03547bdf6a
           - arch: arm
-            musl-cross-make: "arm-linux-musleabi"
+            target: arm-linux-musleabi
             release_name: arm32v5
+            image: ghcr.io/userdocs/musl-cross-make:arm-linux-musleabi@sha256:392e060f019dbe990a774a62f9cb3a054bd6879120df8413b10eb2d9ea151772
           - arch: armhf
-            musl-cross-make: "armv6-linux-musleabihf"
+            target: armv6-linux-musleabihf
             release_name: arm32v6
+            image: ghcr.io/userdocs/musl-cross-make:armv6-linux-musleabihf@sha256:0ee81bf9c90c8c8cdfd16b6ce003e389f9d0b8bef8865efc58438cc3c35d3fa1
           - arch: armv7
-            musl-cross-make: "armv7l-linux-musleabihf"
+            target: armv7l-linux-musleabihf
             release_name: arm32v7
+            image: ghcr.io/userdocs/musl-cross-make:armv7l-linux-musleabihf@sha256:36dedb04d160cf01aef222047a967530091688169d7507b93cae204f386dafbe
           - arch: x86
-            musl-cross-make: "i686-linux-musl"
+            target: i686-linux-musl
             release_name: i386
+            image: ghcr.io/userdocs/musl-cross-make:i686-linux-musl@sha256:71311bbc5eed484851b89f51cf7965ad244175b289c6eb85fba02123844fe83b
           - arch: x86_64
-            musl-cross-make: "x86_64-linux-musl"
+            target: x86_64-linux-musl
             release_name: amd64
+            image: ghcr.io/userdocs/musl-cross-make:x86_64-linux-musl@sha256:f010a6d4a7702e65553533a6c7a9867e17897b1dc65c1777c46ba45b10f8f9d0
           - arch: mips
-            musl-cross-make: "mips-linux-musl"
+            target: mips-linux-musl
             release_name: mips
+            image: ghcr.io/userdocs/musl-cross-make:mips-linux-musl@sha256:3d74e3b2629c86c673ec2d740a630867d5daa3bdcd8a38df0be339022ce2ded7
           - arch: mipsel
-            musl-cross-make: "mipsel-linux-musl"
+            target: mipsel-linux-musl
             release_name: mipsel
+            image: ghcr.io/userdocs/musl-cross-make:mipsel-linux-musl@sha256:9bd9a591d9626c0bc0385d6e2b56fb57482fe501dabac82d6a0d6252448e0283
           - arch: mips64
-            musl-cross-make: "mips64-linux-musl"
+            target: mips64-linux-musl
             release_name: mips64
+            image: ghcr.io/userdocs/musl-cross-make:mips64-linux-musl@sha256:0c6a22fc03383af3ded209e2cdf9d7e7702ebc88c3cb87bed09adef1596c6a5a
           - arch: mips64el
-            musl-cross-make: "mips64el-linux-musl"
+            target: mips64el-linux-musl
             release_name: mips64el
+            image: ghcr.io/userdocs/musl-cross-make:mips64el-linux-musl@sha256:0511165616c47139a072b2ef92799553977f4dafcb76ec241a81e0b8b4877f99
           - arch: powerpc
-            musl-cross-make: "powerpc-linux-musl"
+            target: powerpc-linux-musl
             release_name: powerpc
+            image: ghcr.io/userdocs/musl-cross-make:powerpc-linux-musl@sha256:e8826af7aeb7361f283e5f71a698c82b664d018d639aa3b2a9fbd6bb2f63c109
           - arch: ppc64le
-            musl-cross-make: "powerpc64le-linux-musl"
+            target: powerpc64le-linux-musl
             release_name: ppc64le
+            image: ghcr.io/userdocs/musl-cross-make:powerpc64le-linux-musl@sha256:df524fecbfbd72dbff920631a9291dc69fb063e62fd4725e56eb7e58115caf1e
           - arch: s390x
-            musl-cross-make: "s390x-linux-musl"
+            target: s390x-linux-musl
             release_name: s390x
+            image: ghcr.io/userdocs/musl-cross-make:s390x-linux-musl@sha256:712f37230fed2b13c3632087d004082615358c7a9443f85ba0c40bfe7bbe032e
           - arch: riscv64
-            musl-cross-make: "riscv64-linux-musl"
+            target: riscv64-linux-musl
             release_name: riscv64
+            image: ghcr.io/userdocs/musl-cross-make:riscv64-linux-musl@sha256:ba4359cdd48e4587d17a22cacb2c067a80ed523f6b644090b5157642a1e59a77
           - arch: loongarch64
-            musl-cross-make: "loongarch64-linux-musl"
+            target: loongarch64-linux-musl
             release_name: loongarch64
-
-    name: ${{ matrix.name }} ${{ matrix.os_id }}:${{ matrix.os_version_id }} ${{ matrix.arch }}
-
+            image: ghcr.io/userdocs/musl-cross-make:loongarch64-linux-musl@sha256:b5d0069546e3ad76a91fef51d635604acc5bc249456e2c179b2f9b7c28c061c5
     env:
       source_repo: ${{ inputs.source_repo }}
       source_branch: ${{ inputs.source_branch }}
-      ws: ${{ github.workspace }}
-      arch: ${{ matrix.arch }}
-
+      target: ${{ matrix.target }}
+      release_name: ${{ matrix.release_name }}
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Host - Bootstrap qemu
-        uses: userdocs/actions/qemu@4a5580ae0b6dc87366ce27c476953f0694fef031 # v1.0.11
+        uses: userdocs/actions/qemu@v1.0.11
         with:
           target_arch: ${{ matrix.arch }}
 
+      # The docker action only accepts tags, so the pinned image is pulled first and given the tag it will build from.
+      - name: Host - Pull the pinned toolchain image
+        env:
+          image: ${{ matrix.image }}
+        run: |
+          docker pull "${image%%:*}@${image##*@}"
+          docker tag "${image%%:*}@${image##*@}" "${image%@*}"
+
       - name: Host - Bootstrap docker container
-        uses: userdocs/actions/qbt_docker@4a5580ae0b6dc87366ce27c476953f0694fef031 # v1.0.11
+        uses: userdocs/actions/qbt_docker@v1.0.11
         with:
           os_id: ghcr.io/userdocs/musl-cross-make
-          os_version_id: ${{ matrix.musl-cross-make }}
+          os_version_id: ${{ matrix.target }}
           additional_apps: >
-            build-base pkgconf autoconf automake curl libtool git grep tar curl perl openssl-dev openssl-libs-static linux-headers
+            build-base pkgconf autoconf automake curl libtool git grep tar perl openssl-dev openssl-libs-static linux-headers
           custom_docker_commands: |
             -e CPPFLAGS=-isystem /usr/include/fortify -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
             -e CFLAGS=-flto -fno-fat-lto-objects
             -e CXXFLAGS=-flto -fno-fat-lto-objects
             -e LDFLAGS=-static --static -flto ${{ !startsWith(matrix.arch, 'mips') && '-fuse-ld=mold' || '' }} -Wl,-O1,--build-id,-z,noexecstack
 
-      - name: Iperf3 - Install openssl-static dependencies
+      - name: Download and verify static openssl
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl -sLO "https://github.com/userdocs/openssl/releases/latest/download/${{ matrix.musl-cross-make }}.tar.xz"
-          docker exec "${container_name}" tar -xf "${wd}/${{ matrix.musl-cross-make }}.tar.xz" -C /usr/local
+          curl -fsSLO --retry 5 --retry-all-errors "https://github.com/userdocs/openssl/releases/latest/download/${target}.tar.xz"
+          gh attestation verify "${target}.tar.xz" --repo userdocs/openssl --deny-self-hosted-runners
 
-      - name: Git clone ${{ matrix.name }}
-        run: docker exec "${container_name}" git clone --no-tags --single-branch --branch "${source_branch}" --shallow-submodules --recurse-submodules -j"$(nproc)" --depth 1 "${source_repo}" ${wd}/${{ matrix.name }}
+      - name: Install static openssl
+        run: docker exec "${container_name}" tar -xf "${wd}/${target}.tar.xz" -C /usr/local
 
-      - name: Configure ${{ matrix.name }}
-        run: docker exec -w "${wd}/${{ matrix.name }}" "${container_name}" ./configure --with-openssl="/usr/local" --disable-shared --enable-static-bin --prefix="${wd}/local"
+      - name: Clone iperf3
+        run: docker exec "${container_name}" git clone --no-tags --single-branch --branch "${source_branch}" --shallow-submodules --recurse-submodules -j"$(nproc)" --depth 1 "${source_repo}" "${wd}/iperf3"
 
-      - name: Configure ${{ matrix.name }}
+      - name: Configure iperf3
+        run: docker exec -w "${wd}/iperf3" "${container_name}" ./configure --with-openssl="/usr/local" --disable-shared --enable-static-bin --prefix="${wd}/local"
+
+      - name: Show config.log
         if: failure()
-        run: docker exec -w "${wd}/${{ matrix.name }}" "${container_name}" cat ./config.log
+        run: docker exec -w "${wd}/iperf3" "${container_name}" cat ./config.log
 
-      - name: Make Build ${{ matrix.name }}
-        run: docker exec -w "${wd}/${{ matrix.name }}" "${container_name}" make -j$(nproc)
+      - name: Build iperf3
+        run: docker exec -w "${wd}/iperf3" "${container_name}" make -j"$(nproc)"
 
-      - name: Make Install Build ${{ matrix.name }}
-        run: docker exec -w "${wd}/${{ matrix.name }}" "${container_name}" make install
+      - name: Install iperf3
+        run: docker exec -w "${wd}/iperf3" "${container_name}" make install
 
-      - name: Rename ${{ matrix.name }} to ${{ matrix.name }}-${{ matrix.release_name }}
-        run: docker exec "${container_name}" mv -f "${wd}/local/bin/${{ matrix.name }}" "${wd}/${{ matrix.name }}-${{ matrix.release_name }}"
+      - name: Rename the binary
+        run: docker exec "${container_name}" mv -f "${wd}/local/bin/iperf3" "${wd}/iperf3-${release_name}"
 
-      - name: Create path to binary env
-        run: printf '%s\n' "binary_path=${{ github.workspace }}/${{ matrix.name }}-${{ matrix.release_name }}" >> $GITHUB_ENV
-
-      # - name: VirusTotal Scan
-      #   id: virustotal
-      #   uses: crazy-max/ghaction-virustotal@936d8c5c00afe97d3d9a1af26d017cfdf26800a2 # v5.0.0
-      #   with:
-      #     vt_api_key: ${{ secrets.VT_API_KEY }}
-      #     files: ${{ env.binary_path }}
-
-      - name: sha256sum
+      - name: Read the iperf3 version
+        id: release_tag
         run: |
-          printf '%s' https://www.virustotal.com/gui/file/$(sha256sum ${binary_path} | awk '{print $1}') > ${{ matrix.name }}-${{ matrix.release_name }}.url
-          cat ${{ matrix.name }}-${{ matrix.release_name }}.url
+          release_tag="$(sed -rn 's|(.*)\[(.*)],\[https://github.com/esnet/iperf],(.*)|\2|p' iperf3/configure.ac)"
+          printf '%s\n' "release_tag=${release_tag:?no version found in configure.ac}" >> "${GITHUB_OUTPUT}"
 
-      - name: Create tag env
-        run: printf '%s\n' "release_tag=$(sed -rn 's|(.*)\[(.*)],\[https://github.com/esnet/iperf],(.*)|\2|p' "${{ matrix.name }}/configure.ac")" >> $GITHUB_ENV
+      - name: Print sha256
+        run: sha256sum "iperf3-${release_name}" | tee -a "${GITHUB_STEP_SUMMARY}"
 
-      - name: Set tag env to output
-        id: release_tags
-        run: printf '%s\n' "release_tag=${release_tag}" >> $GITHUB_OUTPUT
-
-      - name: Generate artifact attestation
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7.0.2
         with:
-          subject-path: ${{ env.binary_path }}
-
-      - name: "Create artifact"
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.name }}-${{ matrix.release_name }}
-          path: |
-            ${{ env.binary_path }}
-            ${{ matrix.name }}-${{ matrix.release_name }}.url
+          name: iperf3-${{ matrix.release_name }}
+          path: iperf3-${{ matrix.release_name }}
+          if-no-files-found: error

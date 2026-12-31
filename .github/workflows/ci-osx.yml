@@ -3,144 +3,126 @@ name: ci - osx
 on:
   workflow_call:
     outputs:
-      release_tags:
-        value: ${{ jobs.build.outputs.release_tags }}
+      release_tag:
+        description: "The iperf3 version that was built"
+        value: ${{ jobs.build.outputs.release_tag }}
     inputs:
       source_repo:
+        description: "The git repo to build"
         type: string
         required: true
       source_branch:
+        description: "The branch or tag to build"
         type: string
         required: true
       runs_on:
+        description: "The macOS runner label"
         type: string
         required: true
       binary_filename:
+        description: "The suffix of the binary name"
         type: string
         required: true
-    secrets:
-      VT_API_KEY:
-        required: false
 
-env:
-  GH_TOKEN: "${{ github.TOKEN }}"
-  binary_filename: ${{ inputs.binary_filename }}
-  source_repo: ${{ inputs.source_repo }}
-  source_branch: ${{ inputs.source_branch }}
-  runs_on: ${{ inputs.runs_on }}
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
+    name: build
     runs-on: ${{ inputs.runs_on }}
-    environment: production
+    timeout-minutes: 60
+    permissions:
+      contents: read # check out this repository
     outputs:
-      release_tags: ${{ steps.release_tags.outputs.release_tag }}
+      release_tag: ${{ steps.release_tag.outputs.release_tag }}
+    env:
+      binary_filename: ${{ inputs.binary_filename }}
+      source_repo: ${{ inputs.source_repo }}
+      source_branch: ${{ inputs.source_branch }}
     steps:
-      - name: Clone repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install dependencies & configure OpenSSL
+      - name: Install dependencies
         run: |
           brew update || brew update-reset
           brew install autoconf automake libtool openssl@3
           brew upgrade openssl@3 || true
 
-          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
-          {
-            printf 'OPENSSL_PREFIX=%s\n' "$OPENSSL_PREFIX"
-            printf 'PKG_CONFIG_PATH=%s/lib/pkgconfig:%s\n' "$OPENSSL_PREFIX" "${PKG_CONFIG_PATH:-}"
-            printf 'LDFLAGS=-L%s/lib\n' "$OPENSSL_PREFIX"
-            printf 'CPPFLAGS=-I%s/include\n' "$OPENSSL_PREFIX"
-          } >> "$GITHUB_ENV"
-
-          "$OPENSSL_PREFIX/bin/openssl" version
-
-      - name: Check openssl
-        run: ls -la "$OPENSSL_PREFIX/lib"
-
-      - name: Copy Openssl Static Libraries to openssl_libs
+      - name: Use the static openssl libraries
         run: |
-          mkdir -p ${{ github.workspace }}/openssl_libs
-          cp -fv "$OPENSSL_PREFIX/lib/libcrypto.a" ${{ github.workspace }}/openssl_libs/
-          cp -fv "$OPENSSL_PREFIX/lib/libssl.a" ${{ github.workspace }}/openssl_libs/
+          openssl_prefix="$(brew --prefix openssl@3)"
+          "${openssl_prefix}/bin/openssl" version
 
-      - name: Check openssl_libs
-        run: ls -la openssl_libs
+          # Only the static libraries are copied, so the linker can't pick the dylibs.
+          mkdir -p openssl_libs
+          cp -fv "${openssl_prefix}/lib/libcrypto.a" "${openssl_prefix}/lib/libssl.a" openssl_libs/
 
-      - name: Clone iperf3 repository
-        run: git clone --no-tags --single-branch --branch ${source_branch} --shallow-submodules --recurse-submodule --depth 1 ${source_repo} iperf3
+          {
+            printf '%s\n' "PKG_CONFIG_PATH=${openssl_prefix}/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+            printf '%s\n' "CPPFLAGS=-I${openssl_prefix}/include"
+            printf '%s\n' "LDFLAGS=-L${GITHUB_WORKSPACE}/openssl_libs"
+          } >> "${GITHUB_ENV}"
 
-      - name: Bootstrap
+      - name: Clone iperf3
+        run: git clone --no-tags --single-branch --branch "${source_branch}" --shallow-submodules --recurse-submodules --depth 1 "${source_repo}" iperf3
+
+      - name: Bootstrap iperf3
         working-directory: iperf3
         run: ./bootstrap.sh
 
-      - name: Set CC
-        run: printf '%s\n' "LDFLAGS=-L${{ github.workspace }}/openssl_libs" >> "$GITHUB_ENV"
-
-      - name: Configure
+      - name: Configure iperf3
         working-directory: iperf3
-        run: ./configure --enable-shared=no --disable-silent-rules --disable-profiling --prefix=${{ github.workspace }}/build
+        run: ./configure --enable-shared=no --disable-silent-rules --disable-profiling --prefix="${GITHUB_WORKSPACE}/build"
 
-      - name: Make
+      - name: Build iperf3
         working-directory: iperf3
         run: make -j"$(sysctl -n hw.logicalcpu)"
 
-      - name: Make install
+      - name: Install iperf3
         working-directory: iperf3
         run: make install
 
       - name: Test iperf3 build
         run: |
-          printf '\n%b\n\n' "🟦"
-          ${{ github.workspace }}/build/bin/iperf3 --version
-          printf '\n%b\n\n' "🟦"
-          file ${{ github.workspace }}/build/bin/iperf3
-          printf '\n%b\n\n' "🟦"
-          otool -L ${{ github.workspace }}/build/bin/iperf3
+          build/bin/iperf3 --version
+          file build/bin/iperf3
+          otool -L build/bin/iperf3
 
-      - name: Process iperf3 build
-        run: mv -f ${{ github.workspace }}/build/bin/iperf3 ${{ github.workspace }}/iperf3-${binary_filename}
+          if otool -L build/bin/iperf3 | grep -E 'lib(ssl|crypto)'; then
+            printf '%s\n' "::error::iperf3 is linked to a shared openssl library"
+            exit 1
+          fi
 
-      - name: Create path to binary env
-        run: printf '%s\n' "binary_path=${{ github.workspace }}/iperf3-${binary_filename}" >> $GITHUB_ENV
+      - name: Rename the binary
+        run: mv -f build/bin/iperf3 "iperf3-${binary_filename}"
 
-      - name: VirusTotal Scan
-        id: virustotal
-        uses: crazy-max/ghaction-virustotal@f1336121fcf007c1be06694d681d6ed959ed2ac4 # v5.1.0
-        with:
-          vt_api_key: ${{ secrets.VT_API_KEY }}
-          files: ${{ env.binary_path }}
-
-      - name: sha256sum
+      - name: Read the iperf3 version
+        id: release_tag
         run: |
-          printf '%s' https://www.virustotal.com/gui/file/$(shasum -a 256 ${binary_path} | awk '{print $1}') > iperf3-${binary_filename}.url
-          cat iperf3-${binary_filename}.url
+          release_tag="$(sed -rn 's|(.*)\[(.*)],\[https://github.com/esnet/iperf],(.*)|\2|p' iperf3/configure.ac)"
+          printf '%s\n' "release_tag=${release_tag:?no version found in configure.ac}" >> "${GITHUB_OUTPUT}"
 
-      - name: Create tag env
-        run: printf '%s\n' "release_tag=$(sed -rn 's|(.*)\[(.*)],\[https://github.com/esnet/iperf],(.*)|\2|p' iperf3/configure.ac)" >> $GITHUB_ENV
-
-      - name: Set tag env to output
-        id: release_tags
-        run: printf '%s\n' "release_tag=${release_tag}" >> "$GITHUB_OUTPUT"
-
-      - name: Generate artifact attestation
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: ${{ env.binary_path }}
+      - name: Print sha256
+        run: shasum -a 256 "iperf3-${binary_filename}" | tee -a "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: iperf3-${{ inputs.binary_filename }}
-          path: |
-            ${{ env.binary_path }}
-            iperf3-${binary_filename}.url
+          path: iperf3-${{ inputs.binary_filename }}
+          if-no-files-found: error
 
-      - name: Upload artifact
+      - name: Upload config.log
         if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: iperf3-${{ inputs.binary_filename }}-config.log
-          path: ${{ github.workspace }}/iperf3/config.log
+          name: config-log-${{ inputs.binary_filename }}
+          path: iperf3/config.log
+          if-no-files-found: ignore

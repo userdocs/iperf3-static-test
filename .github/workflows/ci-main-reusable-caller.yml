@@ -53,247 +53,212 @@ on:
         type: choice
         options: ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
 
+  # Not scheduled: this is the test repository.
   # schedule:
   #   - cron: "*/5 * * * *" # every 5 minutes
 
 permissions: {}
 
-env:
-  GH_TOKEN: "${{ github.TOKEN }}"
+# One run per branch. A newer run waits for the active one instead of cancelling it, so a release is never interrupted.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  skip_duplicate_job:
-    runs-on: ubuntu-26.04-arm
-    permissions:
-      actions: write
-      contents: read
-    outputs:
-      should_skip: ${{ steps.skip_check.outputs.should_skip }}
-    steps:
-      - id: skip_check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          github_workflow: ${{ github.workflow }}
-          github_ref_name: ${{ github.ref_name }}
-          github_run_id: ${{ github.run_id }}
-        run: |
-          duplicates=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "${github_workflow}" --branch "${github_ref_name}" --limit 100 --json databaseId,status --jq ".[] | select(.status != \"completed\" and .databaseId < ${github_run_id}) | .databaseId" | tr '\n' ',' | sed 's/,$//')
-
-          if [[ -n "$duplicates" ]]; then
-            printf '%s\n' "should_skip=true" >> "$GITHUB_OUTPUT"
-            printf '\n%b\n' "### :black_square_button: Skip Duplicate Job" >> $GITHUB_STEP_SUMMARY
-            printf '\n%b\n' "Found older running/queued duplicate runs: ${duplicates}. Skipping this run." >> $GITHUB_STEP_SUMMARY
-          else
-            printf '%s\n' "should_skip=false" >> "$GITHUB_OUTPUT"
-            printf '\n%b\n' "### :arrow_forward: Skip Duplicate Job" >> $GITHUB_STEP_SUMMARY
-            printf '\n%b\n' "No older duplicate runs found. Proceeding." >> $GITHUB_STEP_SUMMARY
-          fi
-
   scheduled_defaults:
-    if: needs.skip_duplicate_job.outputs.should_skip != 'true'
-    needs: skip_duplicate_job
+    name: defaults
     runs-on: ubuntu-26.04-arm
-    environment: production
-    permissions:
-      contents: read
+    timeout-minutes: 5
+    permissions: {}
     outputs:
-      source_repo: ${{ github.event.inputs.source_repo || 'https://github.com/esnet/iperf.git' }}
-      source_branch: ${{ github.event.inputs.source_branch || 'master' }}
-      artifacts_only: ${{ github.event.inputs.artifacts_only || 'false' }}
-      skip_new_tag_check: ${{ github.event.inputs.skip_new_tag_check || 'false'  }}
-      linux_build_type: ${{ github.event.inputs.linux_build_type || 'true' }}
-      linux: ${{ github.event.inputs.linux || 'false' }}
-      windows: ${{ github.event.inputs.windows || 'false' }}
-      osx: ${{ github.event.inputs.osx || 'false' }}
-      skip_rerun: ${{ github.event.inputs.skip_rerun || 'false' }}
-      retries: ${{ github.event.inputs.retries || '1' }}
+      source_repo: ${{ steps.defaults.outputs.source_repo }}
+      source_branch: ${{ steps.defaults.outputs.source_branch }}
+      artifacts_only: ${{ steps.defaults.outputs.artifacts_only }}
+      skip_new_tag_check: ${{ steps.defaults.outputs.skip_new_tag_check }}
+      linux_build_type: ${{ steps.defaults.outputs.linux_build_type }}
+      linux: ${{ steps.defaults.outputs.linux }}
+      windows: ${{ steps.defaults.outputs.windows }}
+      osx: ${{ steps.defaults.outputs.osx }}
+      skip_rerun: ${{ steps.defaults.outputs.skip_rerun }}
+      retries: ${{ steps.defaults.outputs.retries }}
     steps:
-      - name: Setting Outputs from inputs
+      # github.event.inputs is used on purpose: its values are strings, so an unticked "false" is not replaced by the default.
+      - name: Set outputs from inputs or defaults
+        id: defaults
+        env:
+          source_repo: ${{ github.event.inputs.source_repo || 'https://github.com/esnet/iperf.git' }}
+          source_branch: ${{ github.event.inputs.source_branch || 'master' }}
+          artifacts_only: ${{ github.event.inputs.artifacts_only || 'false' }}
+          skip_new_tag_check: ${{ github.event.inputs.skip_new_tag_check || 'false' }}
+          linux_build_type: ${{ github.event.inputs.linux_build_type || 'true' }}
+          linux: ${{ github.event.inputs.linux || 'false' }}
+          windows: ${{ github.event.inputs.windows || 'false' }}
+          osx: ${{ github.event.inputs.osx || 'false' }}
+          skip_rerun: ${{ github.event.inputs.skip_rerun || 'false' }}
+          retries: ${{ github.event.inputs.retries || '1' }}
         run: |
-          printf '%b\n\n' "Setting Outputs from Inputs"
-
-          printf '%b\n\n' "Checking required secrets are set" >> $GITHUB_STEP_SUMMARY
-
-          if [[ -z "${{ secrets.VT_API_KEY }}" ]]; then
-            printf '%b\n\n' "VT_API_KEY is not set. Exiting..." >> $GITHUB_STEP_SUMMARY
+          if [[ ! "${source_repo}" =~ ^https://[A-Za-z0-9._/-]+$ ]]; then
+            printf '%s\n' "::error::source_repo must be a plain https:// git URL"
             exit 1
           fi
 
-  show_outputs:
-    if: needs.skip_duplicate_job.outputs.should_skip != 'true'
-    needs: [scheduled_defaults, skip_duplicate_job]
-    runs-on: ubuntu-26.04-arm
-    env:
-      source_repo: ${{ needs.scheduled_defaults.outputs.source_repo }}
-      source_branch: ${{ needs.scheduled_defaults.outputs.source_branch }}
-      artifacts_only: ${{ needs.scheduled_defaults.outputs.artifacts_only }}
-      skip_new_tag_check: ${{ needs.scheduled_defaults.outputs.skip_new_tag_check }}
-      linux_build_type: ${{ needs.scheduled_defaults.outputs.linux_build_type }}
-      linux: ${{ needs.scheduled_defaults.outputs.linux }}
-      windows: ${{ needs.scheduled_defaults.outputs.windows }}
-      osx: ${{ needs.scheduled_defaults.outputs.osx }}
-      skip_rerun: ${{ needs.scheduled_defaults.outputs.skip_rerun }}
-      retries: ${{ needs.scheduled_defaults.outputs.retries }}
-    steps:
-      - name: Set output
-        run: |
-          printf '%b\n' "# Scheduled Defaults Outputs Summary" >> $GITHUB_STEP_SUMMARY
-          printf '\n%b\n' ":octocat: Here is a summary of inputs set as string outputs that are used in workflows." >> $GITHUB_STEP_SUMMARY
+          if [[ ! "${source_branch}" =~ ^[A-Za-z0-9_][A-Za-z0-9._/+-]*$ ]]; then
+            printf '%s\n' "::error::source_branch is not a valid branch or tag name"
+            exit 1
+          fi
 
-          printf '\n%b\n' "source_repo: \`${source_repo}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%b\n' "source_branch: \`${source_branch}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%b\n' "artifacts_only: \`${artifacts_only}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%b\n' "skip_new_tag_check: \`${skip_new_tag_check}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%b\n' "linux_build_type: \`${linux_build_type}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%b\n' "linux: \`${linux}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%b\n' "windows: \`${windows}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%b\n' "osx: \`${osx}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%b\n' "skip_rerun: \`${skip_rerun}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%b\n' "retries: \`${retries}\`" >> $GITHUB_STEP_SUMMARY
+          printf '%s\n\n' "# Build settings" >> "${GITHUB_STEP_SUMMARY}"
+
+          for setting in source_repo source_branch artifacts_only skip_new_tag_check linux_build_type linux windows osx skip_rerun retries; do
+            printf '%s\n' "${setting}=${!setting}" >> "${GITHUB_OUTPUT}"
+            printf '%s\n' "- ${setting}: \`${!setting}\`" >> "${GITHUB_STEP_SUMMARY}"
+          done
 
   iperf3_tag:
-    needs: [scheduled_defaults, skip_duplicate_job]
-    if: needs.scheduled_defaults.outputs.skip_new_tag_check == 'false' && needs.skip_duplicate_job.outputs.should_skip != 'true'
+    name: tag check
+    needs: scheduled_defaults
+    if: needs.scheduled_defaults.outputs.skip_new_tag_check == 'false'
+    permissions: {}
     uses: $/.github/workflows/ci-check-for-new-release-tag.yml
 
   linux_emulation:
-    needs: [scheduled_defaults, iperf3_tag, skip_duplicate_job]
+    name: linux emulation
+    needs: [scheduled_defaults, iperf3_tag]
     if: >
       always() && !failure() && !cancelled() &&
       ( needs.iperf3_tag.outputs.continue_build == 'yes' || needs.scheduled_defaults.outputs.skip_new_tag_check == 'true' ) &&
-      ( needs.scheduled_defaults.outputs.linux == 'false' && needs.scheduled_defaults.outputs.linux_build_type == 'false' && needs.skip_duplicate_job.outputs.should_skip != 'true' )
+      ( needs.scheduled_defaults.outputs.linux == 'false' && needs.scheduled_defaults.outputs.linux_build_type == 'false' )
     permissions:
-      id-token: write
-      attestations: write
-      contents: read
+      contents: read # check out this repository
     uses: $/.github/workflows/ci-linux-emulation.yml
-    secrets:
-      VT_API_KEY: ${{ secrets.VT_API_KEY || '' }}
     with:
       source_repo: ${{ needs.scheduled_defaults.outputs.source_repo }}
       source_branch: ${{ needs.iperf3_tag.outputs.iperf3_tag || needs.scheduled_defaults.outputs.source_branch }}
 
   linux_crossbuild:
-    needs: [scheduled_defaults, iperf3_tag, skip_duplicate_job]
+    name: linux crossbuild
+    needs: [scheduled_defaults, iperf3_tag]
     if: >
       always() && !failure() && !cancelled() &&
       ( needs.iperf3_tag.outputs.continue_build == 'yes' || needs.scheduled_defaults.outputs.skip_new_tag_check == 'true' ) &&
-      ( needs.scheduled_defaults.outputs.linux == 'false' && needs.scheduled_defaults.outputs.linux_build_type == 'true' && needs.skip_duplicate_job.outputs.should_skip != 'true' )
+      ( needs.scheduled_defaults.outputs.linux == 'false' && needs.scheduled_defaults.outputs.linux_build_type == 'true' )
     permissions:
-      id-token: write
-      attestations: write
-      contents: read
+      contents: read # check out this repository
     uses: $/.github/workflows/ci-linux-crossbuild.yml
-    secrets:
-      VT_API_KEY: ${{ secrets.VT_API_KEY || '' }}
     with:
       source_repo: ${{ needs.scheduled_defaults.outputs.source_repo }}
       source_branch: ${{ needs.iperf3_tag.outputs.iperf3_tag || needs.scheduled_defaults.outputs.source_branch }}
 
   windows:
-    needs: [scheduled_defaults, iperf3_tag, skip_duplicate_job]
+    name: windows
+    needs: [scheduled_defaults, iperf3_tag]
     if: >
       always() && !failure() && !cancelled() &&
       ( needs.iperf3_tag.outputs.continue_build == 'yes' || needs.scheduled_defaults.outputs.skip_new_tag_check == 'true' ) &&
-      ( needs.scheduled_defaults.outputs.windows == 'false' && needs.skip_duplicate_job.outputs.should_skip != 'true' )
+      needs.scheduled_defaults.outputs.windows == 'false'
     permissions:
-      id-token: write
-      attestations: write
-      contents: read
+      contents: read # check out this repository
     uses: $/.github/workflows/ci-windows.yml
-    secrets:
-      VT_API_KEY: ${{ secrets.VT_API_KEY || '' }}
     with:
       source_repo: ${{ needs.scheduled_defaults.outputs.source_repo }}
       source_branch: ${{ needs.iperf3_tag.outputs.iperf3_tag || needs.scheduled_defaults.outputs.source_branch }}
-      artifacts_only: ${{ needs.scheduled_defaults.outputs.artifacts_only }}
+      artifacts_only: ${{ needs.scheduled_defaults.outputs.artifacts_only == 'true' }}
 
   osx:
-    needs: [scheduled_defaults, iperf3_tag, skip_duplicate_job]
+    name: osx (${{ matrix.runs_on }})
+    needs: [scheduled_defaults, iperf3_tag]
     if: >
       always() && !failure() && !cancelled() &&
       ( needs.iperf3_tag.outputs.continue_build == 'yes' || needs.scheduled_defaults.outputs.skip_new_tag_check == 'true' ) &&
-      ( needs.scheduled_defaults.outputs.osx == 'false' && needs.skip_duplicate_job.outputs.should_skip != 'true' )
+      needs.scheduled_defaults.outputs.osx == 'false'
     permissions:
-      id-token: write
-      attestations: write
-      contents: read
+      contents: read # check out this repository
     strategy:
       fail-fast: false
       matrix:
-        runs_on: ["macos-26", "macos-26-intel", "macos-15", "macos-15-intel"]
         include:
-          - runs_on: "macos-26"
+          - runs_on: macos-26
             binary_filename: arm64-osx-26
-          - runs_on: "macos-26-intel"
+          - runs_on: macos-26-intel
             binary_filename: amd64-osx-26
-          - runs_on: "macos-15"
+          - runs_on: macos-15
             binary_filename: arm64-osx-15
-          - runs_on: "macos-15-intel"
+          - runs_on: macos-15-intel
             binary_filename: amd64-osx-15
     uses: $/.github/workflows/ci-osx.yml
-    secrets:
-      VT_API_KEY: ${{ secrets.VT_API_KEY }}
     with:
       runs_on: ${{ matrix.runs_on }}
       source_repo: ${{ needs.scheduled_defaults.outputs.source_repo }}
       source_branch: ${{ needs.iperf3_tag.outputs.iperf3_tag || needs.scheduled_defaults.outputs.source_branch }}
       binary_filename: ${{ matrix.binary_filename }}
 
-  release:
-    needs: [scheduled_defaults, linux_emulation, linux_crossbuild, windows, osx, skip_duplicate_job]
+  attest:
+    name: attest
+    needs: [linux_emulation, linux_crossbuild, windows, osx]
     if: >
       always() && !failure() && !cancelled() &&
-      ( needs.linux_emulation.result == 'success' || needs.linux_crossbuild.result == 'success' || needs.windows.result == 'success' || needs.osx.result == 'success' ) &&
-      needs.scheduled_defaults.outputs.artifacts_only == 'false' &&
-      needs.skip_duplicate_job.outputs.should_skip != 'true'
+      ( needs.linux_emulation.result == 'success' || needs.linux_crossbuild.result == 'success' || needs.windows.result == 'success' || needs.osx.result == 'success' )
     permissions:
-      contents: write
+      id-token: write # sign the attestation with the workflow identity
+      attestations: write # store the attestation
+    uses: $/.github/workflows/ci-attest.yml
+
+  release:
+    name: release
+    needs: [scheduled_defaults, linux_emulation, linux_crossbuild, windows, osx, attest]
+    if: >
+      always() && !failure() && !cancelled() &&
+      needs.attest.result == 'success' &&
+      needs.scheduled_defaults.outputs.artifacts_only == 'false'
+    permissions:
+      contents: write # create the release and upload its assets
+      attestations: read # verify the binaries before publishing
     uses: $/.github/workflows/ci-release.yml
     with:
-      release_tags: ${{ needs.linux_emulation.outputs.release_tags || needs.linux_crossbuild.outputs.release_tags || needs.windows.outputs.release_tags || needs.osx.outputs.release_tags }}
-      test_linux_emulation: ${{ needs.linux_emulation.result }}
-      test_linux_crossbuild: ${{ needs.linux_crossbuild.result }}
-      test_windows: ${{ needs.windows.result }}
-      test_osx: ${{ needs.osx.result }}
+      release_tag: ${{ needs.linux_emulation.outputs.release_tag || needs.linux_crossbuild.outputs.release_tag || needs.windows.outputs.release_tag || needs.osx.outputs.release_tag }}
 
   docker:
-    needs: [scheduled_defaults, linux_emulation, linux_crossbuild, release, skip_duplicate_job]
+    name: docker
+    needs: [linux_emulation, linux_crossbuild, release]
     if: >
       always() && !failure() && !cancelled() &&
-      ( needs.linux_emulation.result == 'success' || needs.linux_crossbuild.result == 'success' ) &&
-      needs.scheduled_defaults.outputs.linux == 'false' &&
-      needs.scheduled_defaults.outputs.artifacts_only == 'false' &&
-      needs.skip_duplicate_job.outputs.should_skip != 'true'
+      needs.release.result == 'success' &&
+      ( needs.linux_emulation.result == 'success' || needs.linux_crossbuild.result == 'success' )
     permissions:
-      packages: write
+      contents: read # check out this repository and read the release
+      packages: write # push the image to GHCR
+      id-token: write # sign the image attestation with the workflow identity
+      attestations: write # verify the binaries and store the image attestation
     uses: $/.github/workflows/ci-docker.yml
+    with:
+      release_tag: ${{ needs.linux_emulation.outputs.release_tag || needs.linux_crossbuild.outputs.release_tag }}
 
   rerun_on_failure:
-    needs: [skip_duplicate_job, scheduled_defaults, show_outputs, iperf3_tag, linux_emulation, linux_crossbuild, windows, osx, release, docker]
-    if: >
-      failure() &&
-      ( needs.scheduled_defaults.outputs.skip_rerun == 'false' && needs.skip_duplicate_job.outputs.should_skip != 'true' )
+    name: rerun on failure
+    needs: [scheduled_defaults, iperf3_tag, linux_emulation, linux_crossbuild, windows, osx, attest, release, docker]
+    if: failure() && needs.scheduled_defaults.outputs.skip_rerun == 'false'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    environment: production
     concurrency:
       group: ci-auto-rerun-failed-jobs
       cancel-in-progress: true
     permissions:
-      actions: write
-    runs-on: ubuntu-26.04-arm
-    environment: production
-    env:
-      GH_TOKEN: "${{ secrets.AUTO_RERUN || github.token }}"
-      github_repo: "" # To use ci-auto-rerun-failed-jobs.yml hosted in a remote repository else default to the current repository. Requires PAT token AUTO_RERUN
-      retries: ${{ github.event.inputs.retries || '1' }}
+      actions: write # dispatch the rerun workflow
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: ci-auto-rerun-failed-jobs via ${{ env.github_repo || github.repository }}
-        run: >
-          gh workflow run ci-auto-rerun-failed-jobs-action.yml
-          --repo "${github_repo:-$GITHUB_REPOSITORY}"
-          -f github_repo=${GITHUB_REPOSITORY}
-          -f run_id=${GITHUB_RUN_ID}
-          -f attempts=${GITHUB_RUN_ATTEMPT}
-          -f retries=${retries}
+      - name: Dispatch ci-auto-rerun-failed-jobs-action.yml
+        env:
+          GH_TOKEN: ${{ secrets.AUTO_RERUN || github.token }}
+          github_repo: "" # To use ci-auto-rerun-failed-jobs.yml hosted in a remote repository else default to the current repository. Requires PAT token AUTO_RERUN
+          retries: ${{ needs.scheduled_defaults.outputs.retries }}
+        run: |
+          gh workflow run ci-auto-rerun-failed-jobs-action.yml \
+            --repo "${github_repo:-${GITHUB_REPOSITORY}}" \
+            -f github_repo="${GITHUB_REPOSITORY}" \
+            -f run_id="${GITHUB_RUN_ID}" \
+            -f attempts="${GITHUB_RUN_ATTEMPT}" \
+            -f retries="${retries}"

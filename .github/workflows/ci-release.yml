@@ -3,92 +3,79 @@ name: ci - release
 on:
   workflow_call:
     inputs:
-      release_tags:
+      release_tag:
+        description: "The iperf3 version to publish"
         type: string
-      test_linux_emulation:
-        type: string
-      test_linux_crossbuild:
-        type: string
-      test_windows:
-        type: string
-      test_osx:
-        type: string
+        required: true
 
-env:
-  GH_TOKEN: "${{ github.TOKEN }}"
-  release_tags: ${{ inputs.release_tags }}
-  test_linux_emulation: ${{ inputs.test_linux_emulation }}
-  test_linux_crossbuild: ${{ inputs.test_linux_crossbuild }}
-  test_windows: ${{ inputs.test_windows }}
-  test_osx: ${{ inputs.test_osx }}
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   release:
+    name: release
     runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release and upload its assets
+      attestations: read # verify the binaries before publishing
+    env:
+      release_tag: ${{ inputs.release_tag }}
     steps:
+      - name: Check the release tag
+        run: |
+          # An empty tag makes gh fall back to the latest release, so stop here instead.
+          if [[ ! "${release_tag}" =~ ^[0-9]+(\.[0-9]+)+[A-Za-z0-9.+-]*$ ]]; then
+            printf '%s\n' "::error::'${release_tag}' is not a valid release tag"
+            exit 1
+          fi
+
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - name: Summary - needs results
-        run: |
-          printf '%s\n\n' "## Summary - needs results"
-          printf '%s\n\n' "release_tags: \`${release_tags}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%s\n' "test_linux_emulation: \`${test_linux_emulation}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%s\n' "test_linux_crossbuild: \`${test_linux_crossbuild}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%s\n' "test_windows: \`${test_windows}\`" >> $GITHUB_STEP_SUMMARY
-          printf '\n%s\n' "test_osx: \`${test_osx}\`" >> $GITHUB_STEP_SUMMARY
-
       - name: Download artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
-          path: "release-artifacts"
+          path: release-artifacts
           pattern: iperf3-*
           merge-multiple: true
 
-      - name: Virustotal scan results
-        run: |
-          pushd release-artifacts || exit 1
-
-          for virus_total_urls in iperf3-*\.url; do
-            dependency_version+=("${virus_total_urls}")
-          done
-
-          readarray -t release_sorted < <(printf '%s\n' "${dependency_version[@]}" | sort)
-
-          if command_output="$(gh release view "${release_tags}" --repo "${{ github.repository }}" --json body -q .body 2>&1)"; then
-            if [[ -n "${command_output}" ]]; then
-              sed '/<!-- split body -->/ {q}' ${{ github.workspace }}/ci-release-body.md > ci-release-body.md
-              printf '%s\n' "$command_output" | sed -n '/<!-- split urls -->/,$p' >> ci-release-body.md
-            else
-              cp -f ${{ github.workspace }}/ci-release-body.md ci-release-body.md
-            fi
-          else
-            cp -f ${{ github.workspace }}/ci-release-body.md ci-release-body.md
-          fi
-
-          for filenames in "${release_sorted[@]}"; do
-            virustotal_url="$(head -1 "${filenames}" | tr -d '\n' | tr -d '\r' | tr -d '\r\n')"
-            sed -i -r 's|(\['${filenames//\.url/}'\])\((.*)\)|\1('${virustotal_url}')|' ci-release-body.md
-          done
-
-      - name: "Publish release ${{ inputs.release_tags }}"
+      - name: Verify attestations
         env:
-          release_tags: ${{ inputs.release_tags }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if git ls-remote --exit-code --tags origin "refs/tags/${release_tags}" >/dev/null 2>&1; then
-            gh release edit "${release_tags}" \
-              --title "iperf3 ${release_tags}" \
-              --notes-file release-artifacts/ci-release-body.md \
-              --latest
-            gh release upload "${release_tags}" \
-              --clobber \
-              release-artifacts/iperf3-*[!\.url]
+          for file in release-artifacts/iperf3-*; do
+            gh attestation verify "${file}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/ci-attest.yml" \
+              --source-digest "${GITHUB_SHA}"
+            printf '%s\n' "verified: ${file##*/}"
+          done
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # New releases stay a draft until every asset is uploaded, which also works with immutable releases.
+          if immutable="$(gh release view "${release_tag}" --json isImmutable --jq .isImmutable 2> /dev/null)"; then
+            if [[ "${immutable}" == "true" ]]; then
+              printf '%s\n' "::error::Release ${release_tag} is immutable, its assets can't be replaced"
+              exit 1
+            fi
+            gh release upload "${release_tag}" --clobber release-artifacts/iperf3-*
           else
-            gh release create "${release_tags}" \
-              --title "iperf3 ${release_tags}" \
-              --notes-file release-artifacts/ci-release-body.md \
-              --latest \
-              release-artifacts/iperf3-*[!\.url]
+            gh release create "${release_tag}" --draft --title "iperf3 ${release_tag}" --notes-file ci-release-body.md release-artifacts/iperf3-*
           fi
+
+          gh release edit "${release_tag}" --draft=false --latest --title "iperf3 ${release_tag}" --notes-file ci-release-body.md
+
+          {
+            printf '%s\n\n' "## Released ${release_tag}"
+            printf -- '- %s\n' release-artifacts/iperf3-*
+          } | sed 's|release-artifacts/||' >> "${GITHUB_STEP_SUMMARY}"
