@@ -34,30 +34,39 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # qemu_arch: the qemu action only sets up 32-bit arm when it is called armhf or armv7.
         # Images are pinned by digest. Renovate updates them, see .github/renovate.json
         include:
           - arch: amd64
+            qemu_arch: amd64
             platform: linux/amd64
             image: amd64/alpine:latest@sha256:33a6a7342eb6cec5b8a482b4d54a9617c13f615972a5e0fa3bdedceab3463b44
           - arch: arm32v6
+            qemu_arch: armhf
             platform: linux/arm/v6
             image: arm32v6/alpine:latest@sha256:ffff9c2fcae2133378ec6ae14f23931e9dcb430fb0206333253e4997657ec3b8
           - arch: arm32v7
+            qemu_arch: armv7
             platform: linux/arm/v7
             image: arm32v7/alpine:latest@sha256:784aa7b01c615a4ce73a347b04b1e7504dff0b8b4af2c45f64a18a5ea109d0ab
           - arch: arm64v8
+            qemu_arch: arm64v8
             platform: linux/arm64/v8
             image: arm64v8/alpine:latest@sha256:f1670e819891e73e4d0894f4a3a89bbe30d2448c60ada4c328e91b04e5c8bf9c
           - arch: i386
+            qemu_arch: i386
             platform: linux/386
             image: i386/alpine:latest@sha256:2563ae40d904dae1d7b880f7349a0c985b003d54b3bba15ecc53a2e3a9a7d0ca
           - arch: ppc64le
+            qemu_arch: ppc64le
             platform: linux/ppc64le
             image: ppc64le/alpine:latest@sha256:300aa426673df1f65f3120bb87d2e2c2002a756a6c7d0e0ddc3549978b494244
           - arch: riscv64
+            qemu_arch: riscv64
             platform: linux/riscv64
             image: riscv64/alpine:latest@sha256:529a99cb01faabe7be0500c208cd95be9a66aa90faa8f42af9e50ad88ca20d00
           - arch: s390x
+            qemu_arch: s390x
             platform: linux/s390x
             image: s390x/alpine:latest@sha256:40bba5aa244879d7163a8e57a078cfb0cdcd2484890d3be0bf9e2c7555b77162
     env:
@@ -73,7 +82,7 @@ jobs:
       - name: Host - Bootstrap qemu
         uses: userdocs/actions/qemu@v1.0.11
         with:
-          target_arch: ${{ matrix.arch }}
+          target_arch: ${{ matrix.qemu_arch }}
 
       # The docker action only accepts tags, so the pinned image is pulled first and given the tag it will build from.
       - name: Host - Pull the pinned alpine image
