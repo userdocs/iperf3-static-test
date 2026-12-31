@@ -56,7 +56,8 @@ jobs:
       - name: Unpack
         run: |
           if [[ "${asset}" == *.zip ]]; then
-            unzip "${asset}"
+            # Git Bash on the Windows runner has no unzip, so use the tar that ships with Windows.
+            "${SYSTEMROOT}/System32/tar.exe" -xf "${asset}"
             printf '%s\n' "iperf3=./iperf3.exe" >> "${GITHUB_ENV}"
           else
             chmod +x "${asset}"
