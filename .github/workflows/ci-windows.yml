@@ -47,7 +47,8 @@ jobs:
       cygwin_path: cygwin
       source_repo: ${{ inputs.source_repo }}
       source_branch: ${{ inputs.source_branch }}
-      with_openssl: ${{ matrix.openssl }}
+      # Not named with_openssl: iperf3's configure script would read that as its --with-openssl value.
+      build_openssl: ${{ matrix.openssl }}
       artifact_name: iperf3-amd64-win${{ matrix.suffix }}
     steps:
       - name: Keep LF line endings
@@ -87,10 +88,10 @@ jobs:
 
       - name: Build openssl statically linked
         if: matrix.openssl == 'yes'
-        run: .\cygwin\bin\bash.exe -l ci-windows-cygwin-build.sh "$env:with_openssl" "$env:cygwin_path" "$env:source_repo" "$env:source_branch" "only_openssl"
+        run: .\cygwin\bin\bash.exe -l ci-windows-cygwin-build.sh "$env:build_openssl" "$env:cygwin_path" "$env:source_repo" "$env:source_branch" "only_openssl"
 
       - name: Build iperf3 statically linked
-        run: .\cygwin\bin\bash.exe -l ci-windows-cygwin-build.sh "$env:with_openssl" "$env:cygwin_path" "$env:source_repo" "$env:source_branch" "only_iperf3"
+        run: .\cygwin\bin\bash.exe -l ci-windows-cygwin-build.sh "$env:build_openssl" "$env:cygwin_path" "$env:source_repo" "$env:source_branch" "only_iperf3"
 
       - name: Test iperf3 build
         run: .\iperf3\bin\iperf3.exe --version
