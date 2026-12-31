@@ -108,10 +108,11 @@ jobs:
         run: docker exec "${container_name}" git clone --no-tags --single-branch --branch "${source_branch}" --shallow-submodules --recurse-submodules -j"$(nproc)" --depth 1 "${source_repo}" "${wd}/iperf3"
 
       - name: Configure iperf3
+        id: configure
         run: docker exec -w "${wd}/iperf3" "${container_name}" ./configure --disable-shared --with-openssl=/usr --enable-static-bin --prefix="${wd}"
 
       - name: Show config.log
-        if: failure()
+        if: failure() && steps.configure.outcome == 'failure'
         run: docker exec -w "${wd}/iperf3" "${container_name}" cat ./config.log
 
       - name: Build iperf3

@@ -34,7 +34,9 @@ jobs:
   build:
     name: build
     runs-on: ${{ inputs.runs_on }}
-    timeout-minutes: 60
+    # Intel builds take about 15 minutes because Homebrew compiles openssl from source there.
+    # macos-26-intel runners can freeze: https://github.com/actions/runner-images/issues/15596
+    timeout-minutes: 30
     permissions:
       contents: read # check out this repository
     outputs:
